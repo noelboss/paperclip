@@ -45,6 +45,13 @@ class AcpxRuntimeCloseTimeoutError extends Error {
   }
 }
 
+class AcpxSessionHandshakeTimeoutError extends Error {
+  constructor() {
+    super("ACPX session handshake exceeded its admission deadline");
+    this.name = "AcpxSessionHandshakeTimeoutError";
+  }
+}
+
 export interface CodexAcpxRuntimeDependencies {
   createRuntime?: (options: AcpRuntimeOptions) => AcpRuntime;
   createRegistry?: (input: {
@@ -176,24 +183,35 @@ export async function openCodexAcpxRuntime(
       ),
   });
 
+  const handshake = Promise.resolve().then(() =>
+    runtime.ensureSession({
+      sessionKey: options.providerSessionKey,
+      agent: "codex",
+      mode: "persistent",
+      cwd: options.cwd,
+      sessionOptions: {
+        model: options.profile.qualificationModel,
+        ...(options.systemInstructions
+          ? { systemPrompt: { append: options.systemInstructions } }
+          : {}),
+      },
+    }),
+  );
   let handle: AcpRuntimeHandle;
   try {
     handle = await boundedSessionHandshake(
-      runtime.ensureSession({
-        sessionKey: options.providerSessionKey,
-        agent: "codex",
-        mode: "persistent",
-        cwd: options.cwd,
-        sessionOptions: {
-          model: options.profile.qualificationModel,
-          ...(options.systemInstructions
-            ? { systemPrompt: { append: options.systemInstructions } }
-            : {}),
-        },
-      }),
+      handshake,
       dependencies.sessionHandshakeTimeoutMs ?? SESSION_HANDSHAKE_TIMEOUT_MS,
     );
   } catch (error) {
+    if (error instanceof AcpxSessionHandshakeTimeoutError) {
+      retainLateHandshakeCleanup(
+        runtime,
+        handshake,
+        children,
+        runtimeCloseTimeoutMs,
+      );
+    }
     const cleanupErrors = await cleanupFailedRuntimeOpen(
       runtime,
       failedHandshakeHandle,
@@ -246,10 +264,7 @@ async function boundedSessionHandshake(
       handshake,
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
-          () =>
-            reject(
-              new Error("ACPX session handshake exceeded its admission deadline"),
-            ),
+          () => reject(new AcpxSessionHandshakeTimeoutError()),
           timeoutMs,
         );
         timer.unref();
@@ -258,6 +273,26 @@ async function boundedSessionHandshake(
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+function retainLateHandshakeCleanup(
+  runtime: AcpRuntime,
+  handshake: Promise<AcpRuntimeHandle>,
+  children: SpawnedChildSet,
+  runtimeCloseTimeoutMs: number,
+): void {
+  void handshake.then(
+    async (lateHandle) => {
+      await cleanupFailedRuntimeOpen(
+        runtime,
+        lateHandle,
+        children,
+        "ACPX session handshake completed after its admission deadline",
+        runtimeCloseTimeoutMs,
+      );
+    },
+    () => undefined,
+  );
 }
 
 async function cleanupFailedRuntimeOpen(
@@ -424,39 +459,42 @@ async function boundedCloseOutcome(
 
 class SpawnedChildSet {
   readonly #children = new Set<ChildProcess>();
+  #terminating = false;
 
   add(child: ChildProcess): ChildProcess {
     this.#children.add(child);
     const forget = () => this.#children.delete(child);
     child.once("exit", forget);
     child.once("close", forget);
+    if (this.#terminating) void terminateChild(child);
     return child;
   }
 
   async terminate(): Promise<unknown[]> {
-    const errors: unknown[] = [];
+    this.#terminating = true;
     const children = [...this.#children];
-    await Promise.all(
-      children.map(async (child) => {
-        if (!running(child)) return;
-        try {
-          child.kill("SIGTERM");
-        } catch (error) {
-          errors.push(error);
-        }
-        if (await waitForExit(child, PROVIDER_TERM_EXIT_TIMEOUT_MS)) return;
-        try {
-          child.kill("SIGKILL");
-        } catch (error) {
-          errors.push(error);
-        }
-        if (!(await waitForExit(child, PROVIDER_KILL_EXIT_TIMEOUT_MS))) {
-          errors.push(new Error("ACPX provider did not exit after SIGKILL"));
-        }
-      }),
-    );
-    return errors;
+    return (await Promise.all(children.map(terminateChild))).flat();
   }
+}
+
+async function terminateChild(child: ChildProcess): Promise<unknown[]> {
+  const errors: unknown[] = [];
+  if (!running(child)) return errors;
+  try {
+    child.kill("SIGTERM");
+  } catch (error) {
+    errors.push(error);
+  }
+  if (await waitForExit(child, PROVIDER_TERM_EXIT_TIMEOUT_MS)) return errors;
+  try {
+    child.kill("SIGKILL");
+  } catch (error) {
+    errors.push(error);
+  }
+  if (!(await waitForExit(child, PROVIDER_KILL_EXIT_TIMEOUT_MS))) {
+    errors.push(new Error("ACPX provider did not exit after SIGKILL"));
+  }
+  return errors;
 }
 
 function running(child: ChildProcess): boolean {
