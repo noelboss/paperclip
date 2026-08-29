@@ -22,6 +22,16 @@ import { decideAcpxPermission } from "./permission-policy.js";
 
 const VERIFIED_COMMAND_SENTINEL = "paperclip-verified-acpx-command";
 const DEFAULT_RUNTIME_CLOSE_TIMEOUT_MS = 2_000;
+const PROVIDER_TERM_EXIT_TIMEOUT_MS = 2_000;
+const PROVIDER_KILL_EXIT_TIMEOUT_MS = 2_000;
+// Production shutdown waits for the protocol close bound before beginning the
+// sequential TERM/KILL verification windows. Keep this exported package-local
+// bound aligned with the implementation so admission can include the complete
+// provider cleanup path instead of accounting for only part of it.
+export const DEFAULT_CODEX_ACPX_RUNTIME_SHUTDOWN_BOUND_MS =
+  DEFAULT_RUNTIME_CLOSE_TIMEOUT_MS +
+  PROVIDER_TERM_EXIT_TIMEOUT_MS +
+  PROVIDER_KILL_EXIT_TIMEOUT_MS;
 // A close may outlive its caller-facing wait bound. Keeping the exact promise
 // here prevents a timed-out protocol cleanup from being garbage-collected or
 // replaced by a fresh attempt whose success could hide the older outcome.
@@ -400,13 +410,13 @@ class SpawnedChildSet {
         } catch (error) {
           errors.push(error);
         }
-        if (await waitForExit(child, 2_000)) return;
+        if (await waitForExit(child, PROVIDER_TERM_EXIT_TIMEOUT_MS)) return;
         try {
           child.kill("SIGKILL");
         } catch (error) {
           errors.push(error);
         }
-        if (!(await waitForExit(child, 2_000))) {
+        if (!(await waitForExit(child, PROVIDER_KILL_EXIT_TIMEOUT_MS))) {
           errors.push(new Error("ACPX provider did not exit after SIGKILL"));
         }
       }),
