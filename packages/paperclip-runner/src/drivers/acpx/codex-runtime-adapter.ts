@@ -473,8 +473,20 @@ class SpawnedChildSet {
   readonly #children = new Set<ChildProcess>();
   readonly #terminations = new Map<ChildProcess, Promise<unknown[]>>();
   #terminating = false;
+  #sealed = false;
 
   add(child: ChildProcess): ChildProcess {
+    if (this.#sealed) {
+      // Once the stable-empty cleanup point is sealed, ACPX no longer has
+      // authority to create provider work. Kill a violating late child before
+      // returning control to the runtime and reject the spawn itself.
+      try {
+        if (running(child)) child.kill("SIGKILL");
+      } finally {
+        closeUnresponsiveChildStreams(child);
+      }
+      throw new Error("ACPX provider spawned after cleanup was sealed");
+    }
     this.#children.add(child);
     const forget = () => this.#children.delete(child);
     child.once("exit", forget);
@@ -493,6 +505,10 @@ class SpawnedChildSet {
     while (this.#terminations.size > 0) {
       errors.push(...(await Promise.all([...this.#terminations.values()])).flat());
     }
+    // JavaScript cannot interleave another spawn between this synchronous
+    // empty check and the seal. Children added before it are tracked by the
+    // loop; children added afterward are synchronously killed by add().
+    this.#sealed = true;
     return errors;
   }
 
