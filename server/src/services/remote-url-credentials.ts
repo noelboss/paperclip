@@ -20,6 +20,11 @@ export interface SplitRemoteUrlCredential {
 export function splitRemoteUrlCredential(value: string): SplitRemoteUrlCredential {
   const input = value.trim();
   const url = new URL(input);
+  const hasUserInfo = url.username.length > 0 || url.password.length > 0;
+  if (hasUserInfo) {
+    url.username = "";
+    url.password = "";
+  }
   const secretParameterNames: string[] = [];
   for (const key of [...url.searchParams.keys()]) {
     if (!SENSITIVE_URL_FIELD_PATTERN.test(key)) continue;
@@ -28,7 +33,7 @@ export function splitRemoteUrlCredential(value: string): SplitRemoteUrlCredentia
   }
   return {
     publicUrl: url.toString(),
-    secretUrl: secretParameterNames.length > 0 ? input : null,
+    secretUrl: hasUserInfo || secretParameterNames.length > 0 ? input : null,
     secretParameterNames,
   };
 }
