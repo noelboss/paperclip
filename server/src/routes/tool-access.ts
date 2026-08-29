@@ -955,6 +955,7 @@ export function toolAccessRoutes(
           userId: req.actor.userId,
           outcome: "connected",
           canManageOrganizationGrant: await isToolConnectionManager(req, pendingConnection.companyId),
+          bypassCurrentMembershipCheck: bypassCurrentMembershipCheck(req),
         });
         sendConnectionIntentOAuthOutcome(res, {
           interactionId: pendingState.interactionId,
@@ -992,6 +993,7 @@ export function toolAccessRoutes(
           userId: req.actor.userId,
           outcome,
           canManageOrganizationGrant: await isToolConnectionManager(req, pendingConnection.companyId),
+          bypassCurrentMembershipCheck: bypassCurrentMembershipCheck(req),
         });
         sendConnectionIntentOAuthOutcome(res, {
           interactionId: pendingState.interactionId,
