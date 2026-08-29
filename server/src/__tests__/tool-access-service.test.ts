@@ -3917,6 +3917,7 @@ describeEmbeddedPostgres("tool access service", () => {
     vi.stubEnv("PAPERCLIP_VERCEL_CONNECT_ENABLED", "true");
     vi.stubEnv("PAPERCLIP_VERCEL_CONNECT_ACCESS_TOKEN", "vercel-bootstrap-authority");
     const company = await createCompany(db);
+    await grantBoardUser(db, company.id, "board-user", [], "operator");
     const getToken = vi.fn<VercelConnectClient["getToken"]>(async () => ({
       token: "notion-provider-bearer",
       tokenId: "stk_notion",
@@ -3958,7 +3959,7 @@ describeEmbeddedPostgres("tool access service", () => {
       galleryKey: "notion",
       credentialSource: "vercel_connect",
       vercelConnect: { connector: "notion-paperclip" },
-      grantKind: "organization",
+      grantKind: "user",
     }, { actorType: "user", actorId: "board-user", sessionId: "board-session" });
     const actor = { actorType: "user" as const, actorId: "board-user", sessionId: "board-session" };
     const started = await service.startOAuth(company.id, connected.connectionId, {
@@ -3989,7 +3990,27 @@ describeEmbeddedPostgres("tool access service", () => {
       actor: { actorType: "user", actorId: "other-user", sessionId: "other-session" },
     })).rejects.toMatchObject({ status: 403 });
 
-    const completed = await service.completeVercelConnectCallback({ state: stateRow!.state, actor });
+    await db.update(companyMemberships).set({ membershipRole: "viewer" }).where(and(
+      eq(companyMemberships.companyId, company.id),
+      eq(companyMemberships.principalId, "board-user"),
+    ));
+    await expect(service.completeVercelConnectCallback({ state: stateRow!.state, actor }))
+      .rejects.toMatchObject({ status: 403 });
+    expect(getToken).not.toHaveBeenCalled();
+
+    await db.update(companyMemberships).set({ membershipRole: "operator" }).where(and(
+      eq(companyMemberships.companyId, company.id),
+      eq(companyMemberships.principalId, "board-user"),
+    ));
+    await service.startOAuth(company.id, connected.connectionId, {
+      redirectUri: "http://127.0.0.1:3100/api/tools/oauth/callback",
+      actor,
+    });
+    const [restartedStateRow] = await db.select().from(toolOauthStates)
+      .where(eq(toolOauthStates.connectionId, connected.connectionId));
+    expect(restartedStateRow?.state).toBeTruthy();
+
+    const completed = await service.completeVercelConnectCallback({ state: restartedStateRow!.state, actor });
     expect(completed.connection).toMatchObject({ status: "active", credentialSource: "vercel_connect" });
     expect(getToken).toHaveBeenCalledWith(expect.any(Object), { forceRefresh: true });
     expect(await db.select().from(toolOauthStates).where(eq(toolOauthStates.state, stateRow!.state))).toEqual([]);
@@ -4008,7 +4029,7 @@ describeEmbeddedPostgres("tool access service", () => {
     );
     expect(revoked.status).toBe("revoked");
     expect(revoke).toHaveBeenCalledTimes(1);
-    await expect(service.completeVercelConnectCallback({ state: stateRow!.state, actor }))
+    await expect(service.completeVercelConnectCallback({ state: restartedStateRow!.state, actor }))
       .rejects.toMatchObject({ status: 400 });
   });
 

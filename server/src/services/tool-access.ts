@@ -10142,9 +10142,10 @@ export function toolAccessService(db: Db, options: ToolAccessServiceOptions = {}
         eq(companyMemberships.principalType, "user"),
         eq(companyMemberships.principalId, stateRow.subjectUserId),
         eq(companyMemberships.status, "active"),
+        ne(companyMemberships.membershipRole, "viewer"),
       )).limit(1);
       if (!membership) {
-        throw forbidden("Your company membership is no longer active. Restore access before authorizing this connection.");
+        throw forbidden("Your company membership no longer permits connection changes. Restore non-viewer access before authorizing this connection.");
       }
     }
     const [existingGrant] = await db.select().from(connectionGrants).where(and(
